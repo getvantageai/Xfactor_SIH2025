@@ -1,0 +1,241 @@
+Great — below is a **ready-to-paste, production-focused prompt** you can drop into Replit (or hand to a developer on your team). It explains what to build, how the prototype should behave, what technologies to use, and gives concrete endpoints, folder structure, sample data and fallback options so the demo works even if Replit doesn’t provide GPUs or Neo4j.
+
+Use this as the single canonical Replit prompt/README so the prototype run there matches the Xfactor concept you’ll present in SIH.
+
+---
+
+## Replit Prototype Prompt — Xfactor (AI-Based Smart Allocation Engine)
+
+**Goal:** Build a working prototype (hackathon MVP) of **Xfactor** that demonstrates the core idea: upload applicants and internship postings → compute embeddings → create a simple knowledge graph / similarity graph → compute Xfactor Score (0–100) → show match results with explainability. UI must let users upload profiles and providers upload roles and then show the XS score and why a match was made.
+
+### High-level stack (prototype)
+
+* UI: **Streamlit** (fast to build, Replit-friendly)
+* API / backend: **FastAPI** (optional — Streamlit can call backend endpoints)
+* Embeddings: **sentence-transformers** model (`all-MiniLM-L6-v2`) via Hugging Face transformers / sentence-transformers
+* GNN/Graph: **PyTorch Geometric (PyG)** if available; **fallback: networkx + cosine similarity** (identical UI but simpler backend)
+* Graph DB (prod plan): **Neo4j** (placeholder in prototype). Use in-memory graph (networkx) for Replit.
+* Model code: **PyTorch** (CPU fallback)
+* Explainability: **SHAP** or simple feature contribution breakdown (weights from scoring function)
+* Realtime updates: **WebSocket** (Streamlit `st.experimental_get_query_params` + periodic polling or `streamlit-webrtc` as simpler fallback)
+* Persistence: local JSON/SQLite for prototype (replaceable by Mongo/Postgres)
+
+---
+
+### What to implement in the prototype (MVP features)
+
+**Applicant (Internship Applicant) flow**
+
+1. Upload form: name, email, resume text (pasteable), SOP snippet (text), top skills (tags), preferred locations, degree/level, short psychometric test (5–8 quick questions).
+2. Server-side: perform NLP parsing and create embeddings for resume + SOP + skill tokens.
+3. Convert psychometric answers into a small numerical vector (e.g., 5 dims).
+4. Create an `Applicant Node` (in-memory graph or SQLite row).
+
+**Provider (Internship Provider) flow**
+
+1. Upload form: company name, internship title, description, required skills, months, location, max interns.
+2. Server-side: extract role embeddings same as applicant flow and create `Internship Node`.
+
+**Graph and Matching**
+
+1. Knowledge Graph construction: store nodes with vectors and attributes (skills, level, location).
+2. GNN Stage: (if PyG available) run a simple message-passing layer over a bipartite graph to compute compatibility scores; else compute pairwise similarity:
+
+   * Candidate embedding `E_c` = weighted concat( resume_emb, sop_emb, psych_emb )
+   * Role embedding `E_r` = weighted concat(role_desc_emb, required_skills_emb, location vector)
+   * Compatibility base = cosine_sim(E_c, E_r)
+3. **Xfactor Score (XS)** formula (0–100) — prototype version:
+
+   * `XS_raw = 0.6 * cosine(E_c, E_r) + 0.25 * overlap_skills_ratio + 0.15 * psych_compatibility`
+   * transform `XS = round( clamp((XS_raw + calibrate) * 100, 0, 100) )`
+   * Provide weights as constants that can be tuned in `config.py`.
+
+**Explainability**
+
+* For each match show:
+
+  * Skill overlap count
+  * Top-3 resume→role embedding anchors (nearest tokens/keywords)
+  * Psychometric alignment score
+  * Contribution bars that sum to the XS (e.g., 60% embedding, 25% skill overlap, 15% psych)
+* If SHAP available, show SHAP values for the top features. If not, show the contribution breakdown above.
+
+**Dashboard**
+
+* Applicant dashboard: list applied roles with XS score and “why chosen” (simple bullet points).
+* Provider dashboard: list pre-ranked applicants with XS score and filter/sort by XS or skill match.
+* Admin/test area: button to re-run matching and a small graph visualization (networkx + matplotlib) showing applicant-node → top matched internship edges.
+
+---
+
+### Endpoints (for FastAPI) / Streamlit UI calls
+
+Use these as the API contract. Streamlit may call these directly.
+
+* `POST /api/applicant/upload`
+  body: `{name, email, resume_text, sop_text, skills[], location, degree, psych_answers[]}`
+  returns: `{applicant_id}`
+
+* `POST /api/internship/upload`
+  body: `{org_name, role_title, description, skills_required[], location, capacity}`
+  returns: `{internship_id}`
+
+* `POST /api/match/run`
+  body: `{applicant_ids?:[], internship_ids?:[]}` or run full sync
+  returns: `{matches: [ {applicant_id, internship_id, xs_score, breakdown}, ... ] }`
+
+* `GET /api/applicant/{id}/matches`
+  returns sorted matches for applicant
+
+* `GET /api/internship/{id}/candidates`
+  returns sorted candidates for internship
+
+* `WS /ws/updates`
+  sends live match updates (optional, fallback: poll `/matches`)
+
+---
+
+### Folder structure (suggested)
+
+```
+/ (project root)
+├─ app/                       # backend + matching logic
+│   ├─ main.py                # FastAPI server (or streamlit_app.py)
+│   ├─ matching.py            # XS scoring, embedding utils, graph builder
+│   ├─ models.py              # data models / Pydantic schemas
+│   ├─ graphdb.py             # wrapper (networkx for prototype, Neo4j abstraction)
+│   └─ explain.py             # explainability helpers
+├─ ui/
+│   └─ streamlit_app.py       # Streamlit UI for uploader + dashboards
+├─ data/
+│   └─ sample_applicants.json # small sample dataset (5-10 applicants)
+│   └─ sample_internships.json
+├─ requirements.txt
+├─ config.py                  # constants (weights, model names)
+└─ README.md
+```
+
+---
+
+### Requirements (requirements.txt)
+
+```
+fastapi
+uvicorn[standard]
+streamlit
+sentence-transformers
+torch
+torchvision
+numpy
+pandas
+scikit-learn
+networkx
+matplotlib
+python-dotenv
+shap
+requests
+# Optional (PyG and neo4j for advanced prototype; may fail on Replit)
+torch-geometric
+neo4j
+```
+
+> **Note:** PyTorch Geometric / Neo4j may not install on Replit. Include fallback logic in code: if `import torch_geometric` fails, use networkx and cosine similarity implementation.
+
+---
+
+### Sample data (one-liners for `sample_applicants.json`)
+
+```json
+[
+  {
+    "id": "A001",
+    "name": "Riya Sharma",
+    "email": "riya@example.com",
+    "resume_text": "B.Tech CS, trained in NLP, Python, React, internships at startup X.",
+    "sop_text": "I want to build products on ML for social good.",
+    "skills": ["python", "nlp", "react", "data-analysis"],
+    "location": "Bengaluru",
+    "degree": "B.Tech",
+    "psych_answers": [4,2,5,3,4]
+  },
+  {...}
+]
+```
+
+Same structure for internships.
+
+---
+
+### XS scoring pseudo-code (put into `matching.py`)
+
+```python
+def compute_xs(app_vec, role_vec, applicant_skills, role_skills, psych_app, psych_role=None):
+    cos = cosine_sim(app_vec, role_vec) # 0..1
+    skill_overlap = len(set(applicant_skills) & set(role_skills)) / max(len(role_skills),1)
+    psych_score = psych_similarity(psych_app, psych_role) # 0..1 or derived scalar
+    raw = 0.6 * cos + 0.25 * skill_overlap + 0.15 * psych_score
+    xs = int(max(0, min(100, raw * 100))) # calibrate if needed
+    return xs, {"embedding": 0.6*cos*100, "skills":0.25*skill_overlap*100, "psych":0.15*psych_score*100}
+```
+
+---
+
+### Explainability (simpler fallback)
+
+* For embedding explainability: show top 5 words (from resume) whose token embeddings are nearest to role embedding (use cosine on token-level embeddings or simple keyword matching).
+* For skills: show exact overlapped skills.
+* For psych: show which psych questions aligned or misaligned.
+
+---
+
+### Run / Deploy instructions for Replit
+
+1. Add `requirements.txt` and `setup.sh` (if needed).
+2. Start the backend and Streamlit in one process (simple):
+
+   * `streamlit run ui/streamlit_app.py --server.port $PORT` (Replit exposes `PORT` env variable).
+   * Or run `uvicorn app.main:app --host 0.0.0.0 --port $PORT` and open endpoints.
+3. Provide `.env` with any keys (none required for prototype). If using Hugging Face model hub and a rate limit, include `HF_API_KEY` in .env.
+
+---
+
+### Testing checklist (to demo live)
+
+* [ ] Upload 3 sample applicants (mix of skills and psychotypes) using the form.
+* [ ] Upload 3 internships with different required skills / locations.
+* [ ] Run matching → verify XS scores appear.
+* [ ] Click an applicant → see match breakdown + how to improve (e.g., “Add React skill to get +10 XS”).
+* [ ] Provider dashboard shows pre-ranked candidates sorted by XS.
+* [ ] Export match results as CSV for judges if requested.
+
+---
+
+### Fallback / Production notes (short)
+
+* Replit prototype uses in-memory graph (networkx) and CPU sentence-transformers. For production: move to Neo4j + PyG on GPU instances, containerize (Docker) and deploy to cloud (GCP/Azure/AWS) with K8s and autoscaling. Use persistent DB (Postgres/Mongo) and secure auth (OAuth / gov SSO).
+
+---
+
+### Deliverables for hackathon submission (what you should commit to Replit)
+
+1. A Streamlit app that demonstrates: upload forms, matching run, applicant & provider dashboards, XS score & explainability panel.
+2. A `matching.py` file with implemented XS scoring and fallback graph code.
+3. `sample_applicants.json` and `sample_internships.json` with 8–10 realistic records.
+4. `README.md` in project root describing how to run the prototype and where to click to demo flows.
+5. A short `demo-script.txt` (30–60 seconds lines) telling judges what to click and what each screen shows.
+
+---
+
+### One-line prompt to paste into Replit (concise)
+
+> Build a Streamlit + FastAPI prototype of Xfactor using sentence-transformers for embeddings, PyTorch (fallback networkx) for matching, an XS (0–100) scorer defined in `matching.py`, and a simple explainability UI. Provide upload forms for applicants and internships, run a match pipeline, and display pre-ranked matches with XS breakdown. Include fallback logic if PyG/Neo4j are unavailable and provide sample data and a README.
+
+---
+
+If you want, I can now:
+
+1. **Generate starter code** for `matching.py`, `streamlit_app.py`, and `requirements.txt` (small, runnable on Replit CPU).
+2. Produce the **sample JSON datasets** (8 applicants + 6 internships).
+3. Produce the **demo-script** (exact 60–90s walkthrough you can send to judges).
+
+Which of the three (1 / 2 / 3) should I produce next?
